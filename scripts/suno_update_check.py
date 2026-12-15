@@ -47,6 +47,57 @@ def check_pages(kind):
     return {"live": len(live), "stored": len(have), "new": new}
 
 
+PRODUCT = ["v6.1"]  # 12-16: 모델 소개 쪽(FAQ·고치기·Max Mode)이 수집 밖이라 sunomusic 전언으로만 앎 → 고정 목록으로 직접 수집
+
+
+def product_lines(h):
+    """쪽 글 줄 · 쇼케이스(«The best of» ~ «Frequently asked questions» · 재생 수·곡 목록 = 매번 바뀜)는 걷음."""
+    import html as _h
+    t = re.sub(r"(?s)<(script|style)[^>]*>.*?</\1>", " ", h)
+    L = [l.strip() for l in _h.unescape(re.sub(r"<[^>]+>", "\n", t)).split("\n") if l.strip()]
+    out, skip = [], False
+    for l in L:
+        if l.startswith("The best of"):
+            skip = True
+        elif l.startswith("Frequently asked questions"):
+            skip = False
+        if not skip:
+            out.append(l)
+    return out
+
+
+def check_product(fetch=None):
+    """고정 목록 쪽: 첫 수집 / 같음 / 바뀜(−n +n줄 · 옛 판 보관) / 미측정(받기 실패 · 0 아님)."""
+    import difflib
+    fetch = fetch or (lambda slug: fh.subprocess.run(["curl", "-sL", "-A", "Mozilla/5.0", "--max-time", "30",
+                                                      f"https://suno.com/{slug}"], capture_output=True).stdout.decode("utf-8", "ignore"))
+    d, prev_d = DOCS / "product", DOCS / "_prev/product"
+    d.mkdir(parents=True, exist_ok=True)
+    res = {}
+    for slug in PRODUCT:
+        try:
+            lines = product_lines(fetch(slug))
+        except Exception as e:
+            res[slug] = ("미측정", str(e)); continue
+        if len(lines) < 10:
+            res[slug] = ("미측정", f"글 줄 {len(lines)}"); continue
+        f = d / f"{slug}.txt"
+        new = "\n".join(lines) + "\n"
+        if not f.exists():
+            f.write_text(new); res[slug] = ("첫 수집", len(lines)); continue
+        old = f.read_text()
+        if old == new:
+            res[slug] = ("같음", len(lines)); continue
+        prev_d.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M")
+        (prev_d / f"{slug}__{stamp}.txt").write_text(old)
+        diff = [x for x in difflib.unified_diff(old.splitlines(), lines, lineterm="", n=0) if x[:1] in "+-" and x[:3] not in ("+++", "---")]
+        (prev_d / f"{slug}__{stamp}.diff").write_text("\n".join(diff) + "\n")
+        f.write_text(new)
+        res[slug] = ("바뀜", sum(1 for x in diff if x[0] == "-"), sum(1 for x in diff if x[0] == "+"), f"_prev/product/{slug}__{stamp}.diff")
+    return res
+
+
 PREV = DOCS / "_prev/help"  # 12-04: Edited 바뀐 글의 옛 판 보관(11-30·12-03 두 번 «무엇이 바뀌었나» 못 봄)
 
 
@@ -160,6 +211,12 @@ def main():
         else:
             out.append(f"- [공식] {kind}: 목록 {r['live']} · 보관 {r['stored']} · **새 글 {len(r['new'])}** {r['new']}"
                        " · 기존 글 고침 = **미측정**(12-04 시험: 쪽 틀·곁글 바뀜으로 본문 비교 거짓 바뀜 126/134 — 본문 추출기 없이는 못 잼)")
+    try:
+        pr = check_product()
+    except Exception as e:
+        pr = {"*": ("미측정", str(e))}
+    rep["product"] = pr
+    out.append(f"- [공식] 제품 쪽(고정 {PRODUCT}): {pr} — 쇼케이스(재생 수·곡 목록) 걷고 비교")
     if a.no_help:
         out.append("- [공식] help: 생략(--no-help) = 미측정")
     else:
