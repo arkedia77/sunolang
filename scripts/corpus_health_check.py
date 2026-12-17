@@ -45,6 +45,30 @@ LEXICAL_DB = ROOT / "data" / "reanalysis_v2" / "lexical_index.sqlite"
 LEXICAL_FALLBACK_ENTRIES = 17822  # 기록 이전(v3.2 시드) 폴백 — 기록이 있으면 안 쓴다
 
 
+OFFLOAD_ROOT = Path("/Volumes/TM8TB/agents/sunolanguage/repo_offload_20261208")
+OFFLOAD_MD5 = Path(__file__).resolve().parent.parent / "docs/offload/TM8TB_repo_offload_20261208_MD5SUMS.txt"
+
+
+def offload_backup_status(bp):
+    """로컬 백업이 없을 때 외장 이관본 확인 → ("ok"|"missing"|"unmounted"|"bad", 설명). 미마운트 = 미측정(0 아님)."""
+    import hashlib
+    repo = Path(__file__).resolve().parent.parent
+    try:
+        rel = bp.resolve().relative_to(repo) if bp.is_absolute() else bp
+    except ValueError:
+        rel = Path(str(bp).split("/sunolanguage/", 1)[-1])
+    if not OFFLOAD_ROOT.parent.parent.exists():
+        return "unmounted", "외장 TM8TB 미마운트 = 미측정"
+    pref = str(rel).rstrip("/") + "/"
+    want = [l.split(None, 1) for l in OFFLOAD_MD5.read_text().splitlines() if l.split(None, 1)[-1].startswith(pref)]
+    if not want:
+        return "missing", f"이관 기록에도 없음({pref})"
+    bad = [p for h, p in want if not (OFFLOAD_ROOT / p).exists() or hashlib.md5((OFFLOAD_ROOT / p).read_bytes()).hexdigest() != h]
+    if bad:
+        return "bad", f"외장 이관본 md5 어긋남 {len(bad)}/{len(want)}"
+    return "ok", f"외장 이관본 md5 {len(want)}/{len(want)} 일치({OFFLOAD_ROOT / rel})"
+
+
 def check(results: list, name: str, ok: bool, detail: str, warn_only: bool = False):
     level = "PASS" if ok else ("WARN" if warn_only else "FAIL")
     results.append((level, name, detail))
@@ -118,8 +142,13 @@ def main() -> None:
         "SELECT id, backup_path FROM ingest_runs WHERE backup_path IS NOT NULL "
         "ORDER BY id DESC LIMIT 1").fetchone()
     if row:
-        ok = Path(row["backup_path"]).exists()
-        check(results, "H4", ok, f"run {row['id']} 백업 {row['backup_path']}", warn_only=not ok)
+        bp = Path(row["backup_path"])
+        if bp.exists():
+            check(results, "H4", True, f"run {row['id']} 백업 {bp}")
+        else:
+            # 12-17: 12-08 TM8TB 외장 이관(LEO 디스크 정리)으로 로컬 없음 = 외장 보관본을 md5 로 확인
+            st, msg = offload_backup_status(bp)
+            check(results, "H4", st == "ok", f"run {row['id']} 백업 로컬 없음 → {msg}", warn_only=st != "ok")
     else:
         check(results, "H4", True, "백업 보유 run 없음 (인제스트 이력 없음)")
 
